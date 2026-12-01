@@ -28,7 +28,7 @@ export async function renderDashboard(view, { mode, isCurrent, force }) {
         .map(
           (f) => `<article class="card fav" id="fav-${esc(f.code)}">
             <a class="fav-link" href="#/lieu/${esc(f.code)}">
-              <header><h3>${esc(f.nom)}</h3><span class="muted">${esc(f.depNom)}</span></header>
+              <header><h3>${esc(f.nom)}</h3><span class="muted">${esc(f.sous || f.depNom)}</span></header>
               <div class="skeleton"></div><div class="skeleton short"></div>
             </a>
           </article>`
@@ -43,17 +43,33 @@ export async function renderDashboard(view, { mode, isCurrent, force }) {
     favs.map(async (place) => {
       try {
         const [fcR, vcR, mfR] = await Promise.all([api.getForecast(place.lat, place.lon, { force }), vcP, mfP]);
-        const hydro = await Promise.all(
-          store.getStations(place.code).map((station) =>
+        if (!isCurrent()) return null;
+        // La carte s'affiche dès que la météo est là ; les stations se complètent ensuite.
+        const hydro = store.getStations(place.code).map((station) => ({ station, obs: undefined, r: null }));
+        const ctx = { place, fc: fcR.data, hydro, vc: vcR.data, mf: mfR.data };
+        const render = () => isCurrent() && (peche ? cardPeche : cardMaison)(ctx);
+        render();
+        await Promise.all(
+          hydro.map((h) =>
             api
-              .getObservations(station.code, { force })
-              .then((r) => ({ station, obs: r.data, r }))
-              .catch(() => ({ station, obs: null }))
+              .getObservations(h.station.code, { days: 3, force })
+              .then((r) => {
+                h.obs = r.data;
+                h.r = r;
+                render();
+                r.refresh?.then((r2) => {
+                  if (!r2) return;
+                  h.obs = r2.data;
+                  render();
+                });
+              })
+              .catch(() => {
+                h.obs = null;
+                render();
+              })
           )
         );
         if (!isCurrent()) return null;
-        const ctx = { place, fc: fcR.data, hydro, vc: vcR.data, mf: mfR.data };
-        (peche ? cardPeche : cardMaison)(ctx);
         return { ctx, results: [fcR, ...hydro.map((h) => h.r)] };
       } catch {
         if (!isCurrent()) return null;
@@ -84,6 +100,8 @@ export async function renderDashboard(view, { mode, isCurrent, force }) {
 function hydroRows({ hydro, vc }, hoursDelta) {
   return hydro
     .map(({ station, obs }) => {
+      if (obs === undefined)
+        return `<div class="row"><span class="lbl">${esc(station.libelle)}</span><span class="muted small">chargement…</span></div>`;
       if (!obs || (!obs.H.length && !obs.Q.length))
         return `<div class="row"><span class="lbl">${esc(station.libelle)}</span><span class="muted small">pas de données</span></div>`;
       const H = an.seriesDelta(obs.H, hoursDelta);
@@ -106,7 +124,7 @@ function cardHead(place, fc) {
   const today = an.rainSummary(fc).iToday;
   const [icon, label] = wmo(h.weather_code[i]);
   return `
-    <header><h3>${esc(place.nom)}</h3><span class="muted">${esc(place.depNom)}</span></header>
+    <header><h3>${esc(place.nom)}</h3><span class="muted">${esc(place.sous || place.depNom)}</span></header>
     <div class="fav-now">
       <span class="big-icon" aria-hidden="true">${icon}</span>
       <span class="big-temp">${num(h.temperature_2m[i], 0)}°</span>

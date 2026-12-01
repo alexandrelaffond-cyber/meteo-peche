@@ -146,7 +146,7 @@ async function renderHydroPeche(place, vc, isCurrent, force) {
     ${stationPicker(st)}`;
   bindStationPicker(box, place, st.list, () => renderHydroPeche(place, vc, isCurrent, false));
 
-  const drawn = [];
+  const drawn = new Map(); // code station → fonction de redessin
   const draw = () => {
     drawn.forEach((f) => f());
   };
@@ -159,14 +159,29 @@ async function renderHydroPeche(place, vc, isCurrent, force) {
   );
 
   for (const s of st.followed) {
-    Promise.all([
-      api.getObservations(s.code, { force }),
-      api.getDailyFlows(s.code).then((r) => r.data).catch(() => null),
-    ])
-      .then(([r, daily]) => {
+    // Les mesures s'affichent dès réception ; le contexte sur 12 mois arrive ensuite.
+    api
+      .getObservations(s.code, { days: 3, force })
+      .then((r) => {
         if (!isCurrent()) return;
-        const redraw = stationPeche(s, r, daily, vc);
-        if (redraw) drawn.push(redraw);
+        let daily = null;
+        let st2 = null;
+        const show = (res) => {
+          st2 = stationPeche(s, res, vc);
+          if (!st2) return;
+          drawn.set(s.code, st2.redraw);
+          if (daily) st2.setDaily(daily);
+        };
+        show(r);
+        // Mesures du cache affichées tout de suite, puis remplacées par les mesures à jour.
+        r.refresh?.then((r2) => r2 && isCurrent() && show(r2));
+        api
+          .getDailyFlows(s.code)
+          .then((f) => {
+            daily = f.data;
+            if (isCurrent() && st2) st2.setDaily(daily);
+          })
+          .catch(() => {});
       })
       .catch(() => {
         const el = document.getElementById('st-' + s.code);
@@ -175,7 +190,7 @@ async function renderHydroPeche(place, vc, isCurrent, force) {
   }
 }
 
-function stationPeche(s, r, daily, vc) {
+function stationPeche(s, r, vc) {
   const el = document.getElementById('st-' + s.code);
   if (!el) return null;
   const obs = r.data;
@@ -184,7 +199,6 @@ function stationPeche(s, r, daily, vc) {
   const Q = an.seriesDelta(obs.Q, 24);
   const lt = an.levelTrend(H?.delta);
   const qt = an.flowTrend(obs.Q);
-  const fctx = Q ? an.flowContext(daily, Q.value) : null;
   if (!H && !Q) {
     el.innerHTML = `<h3>${esc(s.libelle)}</h3><p class="muted">Pas de mesure en temps réel récente pour cette station.</p>${vigiTag(vc, s.code)}`;
     return null;
@@ -193,14 +207,14 @@ function stationPeche(s, r, daily, vc) {
   el.innerHTML = `
     <div class="station-head">
       <h3>${esc(s.libelle)}</h3>
-      <span class="muted small">mesure ${esc(new Date((H || Q).t).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }))}${r.stale ? ' (hors ligne)' : ''}</span>
+      <span class="muted small">mesure ${esc(new Date((H || Q).t).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }))}${r.updating ? ' · mise à jour…' : r.stale ? ' (hors ligne)' : ''}</span>
     </div>
     <div class="stats">
       ${H ? `<div class="stat"><span class="stat-v">${num(H.value, 2)} m ${trendArrow(lt.level)}</span><span class="stat-l">${esc(lt.label)}</span></div>
       <div class="stat"><span class="stat-v">${H3?.delta != null ? signed(H3.delta * 100, 0) : '–'} <small>cm</small></span><span class="stat-l">sur 3 h · ${H.delta != null ? signed(H.delta * 100, 0) + ' cm sur 24 h' : ''}</span></div>` : ''}
       ${Q ? `<div class="stat"><span class="stat-v">${num(Q.value, Q.value < 10 ? 2 : 1)} m³/s ${trendArrow(qt.level)}</span><span class="stat-l">débit · ${esc(qt.label.toLowerCase())}</span></div>` : ''}
     </div>
-    ${fctx ? `<p class="small">${flowContextText(fctx)}</p>` : ''}
+    <p class="small flow-line" hidden></p>
     <div class="chart short"><canvas id="${esc(id)}" aria-label="Hauteur et débit sur 48 h"></canvas></div>
     <div class="station-foot">${vigiTag(vc, s.code)}<span class="small muted scale-hint"></span></div>`;
   let chart = null;
@@ -212,5 +226,13 @@ function stationPeche(s, r, daily, vc) {
     if (hint) hint.textContent = scaleHint(scale);
   };
   redraw();
-  return redraw;
+  const setDaily = (daily) => {
+    const fctx = Q ? an.flowContext(daily, Q.value) : null;
+    const line = el.querySelector('.flow-line');
+    if (fctx && line) {
+      line.innerHTML = flowContextText(fctx);
+      line.hidden = false;
+    }
+  };
+  return { redraw, setDaily };
 }

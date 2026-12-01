@@ -241,8 +241,8 @@ async function renderHydroMaison(place, vc, isCurrent, force) {
     ${stationPicker(st)}`;
   bindStationPicker(box, place, st.list, () => renderHydroMaison(place, vc, isCurrent, false));
 
-  const redraws = [];
-  const redrawAll = () => redraws.forEach((f) => f());
+  const stations = [];
+  const redrawAll = () => stations.forEach((x) => x.redraw());
   box.querySelectorAll('.seg button[data-scale]').forEach((b) =>
     b.addEventListener('click', () => {
       store.setPref('echelleHydro', b.dataset.scale);
@@ -252,72 +252,79 @@ async function renderHydroMaison(place, vc, isCurrent, force) {
   );
   box.querySelectorAll('.seg button[data-days]').forEach((b) =>
     b.addEventListener('click', () => {
-      store.setPref('dureeHydro', Number(b.dataset.days));
+      const n = Number(b.dataset.days);
+      store.setPref('dureeHydro', n);
       box.querySelectorAll('.seg button[data-days]').forEach((x) => x.setAttribute('aria-pressed', x === b));
-      redrawAll();
+      // 30 jours : on charge la période plus longue seulement à la demande.
+      for (const x of stations) x.load(n === 30 ? 30 : 8);
     })
   );
 
   for (const s of st.followed) {
-    Promise.all([
-      api.getObservations(s.code, { force }),
-      api.getDailyFlows(s.code, { force }).then((r) => r.data).catch(() => null),
-    ])
-      .then(([r, daily]) => {
-        if (!isCurrent()) return;
-        const f = stationMaison(s, r, daily, vc);
-        if (f) redraws.push(f);
-      })
-      .catch(() => {
-        const el = document.getElementById('st-' + s.code);
-        if (el && isCurrent()) el.innerHTML = `<h3>${esc(s.libelle)}</h3><p class="muted">Données indisponibles.</p>`;
-      });
+    const station = makeStation(s, vc, isCurrent);
+    stations.push(station);
+    station.load(days === 30 ? 30 : 8, force);
+    api
+      .getDailyFlows(s.code, { force })
+      .then((r) => isCurrent() && station.setDaily(r.data))
+      .catch(() => station.setDaily(null));
   }
 }
 
-function stationMaison(s, r, daily, vc) {
-  const el = document.getElementById('st-' + s.code);
-  if (!el) return null;
-  const obs = r.data;
-  const H = an.seriesDelta(obs.H, 24);
-  const Q = an.seriesDelta(obs.Q, 24);
-  if (!H && !Q) {
-    el.innerHTML = `<h3>${esc(s.libelle)}</h3><p class="muted">Pas de mesure en temps réel récente pour cette station.</p>${vigiTag(vc, s.code)}`;
-    return null;
-  }
-  const lt = an.levelTrend(H?.delta);
-  const qt = an.flowTrend(obs.Q);
-  const fctx = Q ? an.flowContext(daily, Q.value) : null;
-  const idH = 'c-h-' + s.code;
-  const idQ = 'c-q-' + s.code;
-  el.innerHTML = `
-    <div class="station-head">
-      <h3>${esc(s.libelle)}</h3>
-      <span class="muted small">${esc(s.coursEau)} · mesure ${esc(ago((H || Q).t))}${r.stale ? ' (hors ligne)' : ''}</span>
-    </div>
-    <div class="stats">
-      ${H ? `<div class="stat"><span class="stat-v">${num(H.value, 2)} m ${trendArrow(lt.level)}</span><span class="stat-l">hauteur · ${H.delta != null ? signed(H.delta * 100, 0) + ' cm/24 h' : ''}</span></div>` : ''}
-      ${Q ? `<div class="stat"><span class="stat-v">${num(Q.value, Q.value < 10 ? 2 : 1)} m³/s ${trendArrow(qt.level)}</span><span class="stat-l">débit · ${esc(qt.label.toLowerCase())}</span></div>` : ''}
-      <div class="stat range-stat"><span class="stat-v"></span><span class="stat-l"></span></div>
-    </div>
-    ${fctx ? `<p class="small">${flowContextText(fctx)}</p>` : ''}
-    <div class="chart"><canvas id="${esc(idH)}" aria-label="Hauteur et débit"></canvas></div>
-    ${
-      daily && daily.length > 30
-        ? `<h3>Débit moyen journalier sur 12 mois</h3>
-      <div class="chart short"><canvas id="${esc(idQ)}" aria-label="Débit moyen journalier sur 12 mois"></canvas></div>`
-        : ''
-    }
-    <div class="station-foot">${vigiTag(vc, s.code)}<span class="small muted scale-hint"></span>
-      <a class="small" href="https://www.hydro.eaufrance.fr/stationhydro/${esc(s.code)}/fiche" target="_blank" rel="noopener">Fiche station ↗</a></div>`;
-
+/** Bloc d'une station : les mesures s'affichent dès réception, l'historique 12 mois ensuite. */
+function makeStation(s, vc, isCurrent) {
+  let obs = null;
+  let daily;
+  let loadedDays = 0;
   let c1 = null;
   let c2 = null;
+  let seq = 0;
+  const el = () => document.getElementById('st-' + s.code);
+  const idH = 'c-h-' + s.code;
+  const idQ = 'c-q-' + s.code;
+
+  const draw = (r) => {
+    const box = el();
+    if (!box) return;
+    obs = r.data;
+    const H = an.seriesDelta(obs.H, 24);
+    const Q = an.seriesDelta(obs.Q, 24);
+    if (!H && !Q) {
+      box.innerHTML = `<h3>${esc(s.libelle)}</h3><p class="muted">Pas de mesure en temps réel récente pour cette station.</p>${vigiTag(vc, s.code)}`;
+      obs = null;
+      return;
+    }
+    const lt = an.levelTrend(H?.delta);
+    const qt = an.flowTrend(obs.Q);
+    box.innerHTML = `
+      <div class="station-head">
+        <h3>${esc(s.libelle)}</h3>
+        <span class="muted small">${esc(s.coursEau)} · mesure ${esc(ago((H || Q).t))}${r.updating ? ' · mise à jour…' : r.stale ? ' (hors ligne)' : ''}</span>
+      </div>
+      <div class="stats">
+        ${H ? `<div class="stat"><span class="stat-v">${num(H.value, 2)} m ${trendArrow(lt.level)}</span><span class="stat-l">hauteur · ${H.delta != null ? signed(H.delta * 100, 0) + ' cm/24 h' : ''}</span></div>` : ''}
+        ${Q ? `<div class="stat"><span class="stat-v">${num(Q.value, Q.value < 10 ? 2 : 1)} m³/s ${trendArrow(qt.level)}</span><span class="stat-l">débit · ${esc(qt.label.toLowerCase())}</span></div>` : ''}
+        <div class="stat range-stat"><span class="stat-v"></span><span class="stat-l"></span></div>
+      </div>
+      <p class="small flow-line" hidden></p>
+      <div class="chart"><canvas id="${esc(idH)}" aria-label="Hauteur et débit"></canvas></div>
+      <div class="flow-hist" hidden>
+        <h3>Débit moyen journalier sur 12 mois</h3>
+        <div class="chart short"><canvas id="${esc(idQ)}" aria-label="Débit moyen journalier sur 12 mois"></canvas></div>
+      </div>
+      <div class="station-foot">${vigiTag(vc, s.code)}<span class="small muted scale-hint"></span>
+        <a class="small" href="https://www.hydro.eaufrance.fr/stationhydro/${esc(s.code)}/fiche" target="_blank" rel="noopener">Fiche station ↗</a></div>`;
+    redraw();
+  };
+
   const redraw = () => {
+    const box = el();
+    if (!box || !obs) return;
     const scale = store.getPref('echelleHydro', 'zero');
-    const days = store.getPref('dureeHydro', 7);
-    // Amplitude sur la période affichée, pour relativiser la courbe.
-    const rs = el.querySelector('.range-stat');
+    const days = Math.min(store.getPref('dureeHydro', 7), loadedDays >= 30 ? 30 : 7);
+    const Q = an.seriesDelta(obs.Q, 24);
+    // Écart sur la période affichée, pour relativiser la courbe.
+    const rs = box.querySelector('.range-stat');
     const pts = (obs.H || []).filter((p) => p[0] >= Date.now() - days * 86_400_000).map((p) => p[1]);
     if (rs && pts.length) {
       const lo = Math.min(...pts);
@@ -325,15 +332,51 @@ function stationMaison(s, r, daily, vc) {
       rs.querySelector('.stat-v').textContent = `${num((hi - lo) * 100, 0)} cm`;
       rs.querySelector('.stat-l').textContent = `d’écart sur ${days} j (${num(lo, 2)} – ${num(hi, 2)} m)`;
     } else if (rs) rs.remove();
+    const fctx = Q && daily ? an.flowContext(daily, Q.value) : null;
+    const line = box.querySelector('.flow-line');
+    if (line && fctx) {
+      line.innerHTML = flowContextText(fctx);
+      line.hidden = false;
+    }
+    const hist = box.querySelector('.flow-hist');
+    if (hist) hist.hidden = !(daily && daily.length > 30);
     charts.destroy(c1);
     charts.destroy(c2);
     c1 = charts.hydroChart(document.getElementById(idH), obs, { scale, days });
-    c2 = charts.flowHistoryChart(document.getElementById(idQ), daily, fctx, Q?.value, scale);
-    const hint = el.querySelector('.scale-hint');
+    c2 = daily && daily.length > 30 ? charts.flowHistoryChart(document.getElementById(idQ), daily, fctx, Q?.value, scale) : null;
+    const hint = box.querySelector('.scale-hint');
     if (hint) hint.textContent = scaleHint(scale);
   };
-  redraw();
-  return redraw;
+
+  const load = (days, force = false) => {
+    if (days <= loadedDays && !force) return redraw();
+    const my = ++seq;
+    const box = el();
+    if (box && obs) {
+      const hint = box.querySelector('.scale-hint');
+      if (hint) hint.textContent = `Chargement de ${days} jours de mesures…`;
+    }
+    api
+      .getObservations(s.code, { days, force })
+      .then((r) => {
+        if (!isCurrent() || my !== seq) return;
+        loadedDays = days;
+        draw(r);
+        // Mesures du cache affichées tout de suite, puis remplacées par les mesures à jour.
+        r.refresh?.then((r2) => r2 && isCurrent() && my === seq && draw(r2));
+      })
+      .catch(() => {
+        const b = el();
+        if (b && isCurrent() && !obs) b.innerHTML = `<h3>${esc(s.libelle)}</h3><p class="muted">Données indisponibles.</p>`;
+      });
+  };
+
+  const setDaily = (d) => {
+    daily = d;
+    redraw();
+  };
+
+  return { load, redraw, setDaily };
 }
 
 /* ---------- Soleil et lune sur 14 jours ---------- */

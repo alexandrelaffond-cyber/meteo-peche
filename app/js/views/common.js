@@ -26,7 +26,7 @@ export function placeHeader(place) {
     <a class="back" href="#/" aria-label="Retour au tableau de bord">‹</a>
     <div class="place-title">
       <h1>${esc(place.nom)}</h1>
-      <span class="muted">${esc(place.cp)} · ${esc(place.depNom)} (${esc(place.dep)})</span>
+      <span class="muted">${place.type ? `${esc(place.type)} · ${esc(place.sous || '')} · ` : `${esc(place.cp)} · `}${esc(place.depNom)}${place.dep ? ` (${esc(place.dep)})` : ''}</span>
     </div>
     <button class="star ${fav ? 'on' : ''}" id="star" aria-pressed="${fav}">${fav ? '★ Favori' : '☆ Favori'}</button>
   </header>`;

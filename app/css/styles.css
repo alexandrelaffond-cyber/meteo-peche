@@ -527,3 +527,4 @@ table.plan { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
 }
 .more-alerts summary { cursor: pointer; color: var(--accent); font-weight: 600; padding: 8px 0 4px; font-size: 0.9rem; }
 .more-alerts .alert-list { margin-top: 6px; }
+.r-group { padding: 10px 10px 4px; font-size: 0.75rem; font-weight: 700; color: var(--text-2); text-transform: uppercase; letter-spacing: 0.03em; border-top: 1px solid var(--border); margin-top: 4px; }

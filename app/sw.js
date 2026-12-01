@@ -1,6 +1,6 @@
 // Service worker : l'application s'ouvre même sans réseau.
 // Les données météo/hydro sont gardées en cache par l'application elle-même (localStorage).
-const VERSION = 'v3';
+const VERSION = 'v4';
 const SHELL = [
   './',
   'index.html',

@@ -16,7 +16,10 @@ let forceNext = false;
 function getMode() {
   const m = store.getPref('mode', null);
   if (m === 'peche' || m === 'maison') return m;
-  return matchMedia('(max-width: 700px)').matches ? 'peche' : 'maison';
+  // Premier lancement : Pêche sur téléphone, Maison sur ordinateur, puis on garde ce choix.
+  const def = matchMedia('(max-width: 700px)').matches ? 'peche' : 'maison';
+  store.setPref('mode', def);
+  return def;
 }
 
 function syncModeButtons() {
@@ -52,7 +55,7 @@ async function route({ keepScroll = false } = {}) {
   view.innerHTML = `<div class="loading">Chargement…</div>`;
   let place;
   try {
-    place = store.getFavs().find((f) => f.code === code) || (await api.getCommune(code));
+    place = store.getFavs().find((f) => f.code === code) || (await api.getPlace(code));
   } catch {
     view.innerHTML = `<div class="notice">Impossible de charger cette commune (pas de connexion ?).</div>`;
     return;
@@ -112,27 +115,29 @@ searchInput.addEventListener('input', () => {
   if (q.trim().length < 2) return closeSearch();
   searchTimer = setTimeout(async () => {
     const seq = ++searchSeq;
-    try {
-      const res = await api.searchCommunes(q);
-      if (seq !== searchSeq) return;
-      currentResults = res;
-      searchResults.innerHTML = res.length
-        ? res
-            .map(
-              (p) => `<li><a href="#/lieu/${esc(p.code)}">
-                <span class="r-name">${esc(p.nom)}</span>
-                <span class="r-meta">${esc(p.cp)} · ${esc(p.depNom)}</span>
-                ${store.isFav(p.code) ? '<span class="r-star" title="Favori">★</span>' : ''}
-              </a></li>`
-            )
-            .join('')
-        : '<li class="r-empty">Aucune commune trouvée</li>';
-      searchResults.hidden = false;
-    } catch {
-      if (seq !== searchSeq) return;
+    // Communes (geo.api.gouv.fr) + hameaux, quartiers et plans d'eau (IGN), en parallèle.
+    const [communes, lieux] = await Promise.allSettled([api.searchCommunes(q), api.searchLieux(q)]);
+    if (seq !== searchSeq) return;
+    if (communes.status === 'rejected' && lieux.status === 'rejected') {
       searchResults.innerHTML = '<li class="r-empty">Recherche indisponible (hors ligne ?)</li>';
       searchResults.hidden = false;
+      return;
     }
+    const cs = communes.status === 'fulfilled' ? communes.value : [];
+    const names = new Set(cs.map((c) => c.nom));
+    const ls = (lieux.status === 'fulfilled' ? lieux.value : []).filter((l) => !names.has(l.nom));
+    currentResults = [...cs, ...ls];
+    const item = (p, meta) => `<li><a href="#/lieu/${esc(p.code)}">
+        <span class="r-name">${esc(p.nom)}</span>
+        <span class="r-meta">${meta}</span>
+        ${store.isFav(p.code) ? '<span class="r-star" title="Favori">★</span>' : ''}
+      </a></li>`;
+    searchResults.innerHTML = currentResults.length
+      ? cs.map((p) => item(p, `${esc(p.cp)} · ${esc(p.depNom)}`)).join('') +
+        (ls.length ? '<li class="r-group">Hameaux, quartiers et plans d’eau</li>' : '') +
+        ls.map((p) => item(p, `${esc(p.type)} · ${esc(p.sous || '')}${p.cp ? ` (${esc(p.cp.slice(0, 2))})` : ''}`)).join('')
+      : '<li class="r-empty">Aucun lieu trouvé</li>';
+    searchResults.hidden = false;
   }, 220);
 });
 
